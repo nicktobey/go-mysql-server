@@ -138,3 +138,11 @@ func TestJsonContainsPath(t *testing.T) {
 		})
 	}
 }
+
+func TestJsonEscapedPaths(t *testing.T) {
+	for _, format := range jsonFormatTests {
+		t.Run(format.name, func(t *testing.T) {
+			RunJsonEscapedPathTests(t, format.prepareFunc)
+		})
+	}
+}
