@@ -18,9 +18,10 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/dolthub/go-mysql-server/sql/expression"
+	"github.com/dolthub/jsonpath"
 
 	"github.com/dolthub/go-mysql-server/sql"
+	"github.com/dolthub/go-mysql-server/sql/expression"
 	"github.com/dolthub/go-mysql-server/sql/types"
 )
 
@@ -147,6 +148,14 @@ func (j *JSONContains) Eval(ctx *sql.Context, row sql.Row) (interface{}, error) 
 		pathStr, _, err := types.ConvertToString(ctx, path, types.LongText, nil)
 		if err != nil {
 			return nil, err
+		}
+
+		compiled, err := jsonpath.Compile(pathStr)
+		if err != nil {
+			return nil, err
+		}
+		if compiled.CanMatchMultiple() {
+			return nil, ErrPathWildcard
 		}
 
 		extracted, err := types.LookupJSONValue(ctx, target, pathStr)
