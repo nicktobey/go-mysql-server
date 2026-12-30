@@ -18,9 +18,10 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/dolthub/go-mysql-server/sql/expression"
+	"github.com/dolthub/jsonpath"
 
 	"github.com/dolthub/go-mysql-server/sql"
+	"github.com/dolthub/go-mysql-server/sql/expression"
 	"github.com/dolthub/go-mysql-server/sql/types"
 )
 
@@ -92,8 +93,26 @@ func (j *JSONExtract) Eval(ctx *sql.Context, row sql.Row) (interface{}, error) {
 		return fmt.Errorf("expected types.JSONValue, found: %T", js), nil
 	}
 
-	var results = make([]sql.JSONWrapper, len(j.Paths))
-	for i, p := range j.Paths {
+	if len(j.Paths) == 1 {
+		path, err := j.Paths[0].Eval(ctx, row)
+		if err != nil || path == nil {
+			return nil, err
+		}
+
+		pathStr, _, err := types.ConvertToString(ctx, path, types.LongText, nil)
+		if err != nil {
+			return nil, err
+		}
+
+		res, err := types.LookupJSONValue(ctx, searchable, pathStr)
+		if err != nil {
+			return nil, fmt.Errorf("failed to extract from expression '%s'; %s", j.JSON.String(), err.Error())
+		}
+		return res, nil
+	}
+
+	arr := make(types.JsonArray, 0, len(j.Paths))
+	for _, p := range j.Paths {
 		path, err := p.Eval(ctx, row)
 		if err != nil || path == nil {
 			return nil, err
@@ -104,17 +123,36 @@ func (j *JSONExtract) Eval(ctx *sql.Context, row sql.Row) (interface{}, error) {
 			return nil, err
 		}
 
-		results[i], err = types.LookupJSONValue(ctx, searchable, pathStr)
+		compiled, err := jsonpath.Compile(pathStr)
 		if err != nil {
 			return nil, fmt.Errorf("failed to extract from expression '%s'; %s", j.JSON.String(), err.Error())
 		}
+
+		res, err := types.LookupJSONValue(ctx, searchable, pathStr)
+		if err != nil {
+			return nil, fmt.Errorf("failed to extract from expression '%s'; %s", j.JSON.String(), err.Error())
+		}
+		if res == nil {
+			continue
+		}
+
+		elem, err := res.ToInterface(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if compiled.CanMatchMultiple() {
+			if slice, ok := elem.([]interface{}); ok {
+				arr = append(arr, slice...)
+				continue
+			}
+		}
+		arr = append(arr, elem)
 	}
 
-	if len(results) == 1 {
-		return results[0], nil
+	if len(arr) == 0 {
+		return nil, nil
 	}
-
-	return types.ConcatenateJSONValues(ctx, results...)
+	return types.JSONDocument{Val: arr}, nil
 }
 
 // IsNullable implements the sql.Expression interface.

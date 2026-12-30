@@ -95,6 +95,12 @@ func JsonExtractTestCases(t *testing.T, prepare prepareJsonValue) []testCase {
 		{f: f4, row: sql.Row{jsonInput, "$.b.c", "$.b.d", "$.e[0][*]"}, expected: types.JSONDocument{Val: []interface{}{
 			"foo",
 			true,
+			1.,
+			2.,
+		}}},
+		{f: f4, row: sql.Row{jsonInput, "$.b.c", "$.b.d", "$.e[0]"}, expected: types.JSONDocument{Val: []interface{}{
+			"foo",
+			true,
 			[]interface{}{1., 2.},
 		}}},
 
