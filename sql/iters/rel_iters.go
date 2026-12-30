@@ -77,14 +77,15 @@ type JsonTableColOpts struct {
 
 // JsonTableCol represents a column in a json table.
 type JsonTableCol struct {
-	err      error
-	Opts     *JsonTableColOpts
-	Path     string          // if there are nested columns, this is a schema Path, otherwise it is a col Path
-	Cols     []*JsonTableCol // nested columns
-	data     []interface{}
-	pos      int
-	currSib  int
-	finished bool // exhausted all rows in data
+	err          error
+	Opts         *JsonTableColOpts
+	Path         string             // if there are nested columns, this is a schema Path, otherwise it is a col Path
+	CompiledPath *jsonpath.Compiled // optional precompiled Path
+	Cols         []*JsonTableCol    // nested columns
+	data         []interface{}
+	pos          int
+	currSib      int
+	finished     bool // exhausted all rows in data
 }
 
 // IsSibling returns if the jsonTableCol contains multiple columns
@@ -117,7 +118,11 @@ func (c *JsonTableCol) NextSibling() bool {
 // Additionally, this function will set the c.currSib to the first sibling
 func (c *JsonTableCol) LoadData(obj interface{}) {
 	var data interface{}
-	data, c.err = jsonpath.JsonPathLookup(obj, c.Path)
+	if c.CompiledPath != nil {
+		data, c.err = c.CompiledPath.Lookup(obj)
+	} else {
+		data, c.err = jsonpath.JsonPathLookup(obj, c.Path)
+	}
 	if d, ok := data.([]interface{}); ok && len(d) > 0 {
 		c.data = d
 	} else {
@@ -144,6 +149,9 @@ func (c *JsonTableCol) Next(ctx *sql.Context, obj interface{}, pass bool, ord in
 	if len(c.Cols) != 0 {
 		if c.data == nil {
 			c.LoadData(obj)
+		}
+		if c.err != nil && !jsonpath.ErrKeyError.Is(c.err) {
+			return nil, c.err
 		}
 
 		var innerObj interface{}
@@ -192,8 +200,16 @@ func (c *JsonTableCol) Next(ctx *sql.Context, obj interface{}, pass bool, ord in
 		return sql.Row{ord}, nil
 	}
 
-	// TODO: cache this?
-	val, err := jsonpath.JsonPathLookup(obj, c.Path)
+	var val interface{}
+	var err error
+	if c.CompiledPath != nil {
+		val, err = c.CompiledPath.Lookup(obj)
+	} else {
+		val, err = jsonpath.JsonPathLookup(obj, c.Path)
+	}
+	if err != nil && !jsonpath.ErrKeyError.Is(err) {
+		return nil, err
+	}
 	if c.Opts.Exists {
 		if err != nil {
 			return sql.Row{0}, nil

@@ -205,15 +205,29 @@ func (b *BaseBuilder) buildJSONTableCols(ctx *sql.Context, jtCols []plan.JSONTab
 	var cols []*iters.JsonTableCol
 	for _, col := range jtCols {
 		if col.Opts == nil {
+			compiledPath, err := jsonpath.Compile(col.Path)
+			if err != nil {
+				return nil, err
+			}
 			innerCols, err := b.buildJSONTableCols(ctx, col.NestedCols, row)
 			if err != nil {
 				return nil, err
 			}
 			cols = append(cols, &iters.JsonTableCol{
-				Path: col.Path,
-				Cols: innerCols,
+				Path:         col.Path,
+				CompiledPath: compiledPath,
+				Cols:         innerCols,
 			})
 			continue
+		}
+
+		var compiledPath *jsonpath.Compiled
+		if !col.Opts.ForOrd {
+			var err error
+			compiledPath, err = jsonpath.Compile(col.Path)
+			if err != nil {
+				return nil, err
+			}
 		}
 
 		defErrVal, err := col.Opts.DefErrorVal.Eval(ctx, row)
@@ -235,7 +249,8 @@ func (b *BaseBuilder) buildJSONTableCols(ctx *sql.Context, jtCols []plan.JSONTab
 		}
 
 		cols = append(cols, &iters.JsonTableCol{
-			Path: col.Path,
+			Path:         col.Path,
+			CompiledPath: compiledPath,
 			Opts: &iters.JsonTableColOpts{
 				Name:      col.Opts.Name,
 				Typ:       col.Opts.Type,
@@ -252,6 +267,11 @@ func (b *BaseBuilder) buildJSONTableCols(ctx *sql.Context, jtCols []plan.JSONTab
 }
 
 func (b *BaseBuilder) buildJSONTable(ctx *sql.Context, n *plan.JSONTable, row sql.Row) (sql.RowIter, error) {
+	rootPath, err := jsonpath.Compile(n.RootPath)
+	if err != nil {
+		return nil, err
+	}
+
 	// data must evaluate to JSON string
 	data, err := n.DataExpr.Eval(ctx, row)
 	if err != nil {
@@ -272,8 +292,11 @@ func (b *BaseBuilder) buildJSONTable(ctx *sql.Context, n *plan.JSONTable, row sq
 		return nil, err
 	}
 
-	jsonPathData, err := jsonpath.JsonPathLookup(jsonData, n.RootPath)
+	jsonPathData, err := rootPath.Lookup(jsonData)
 	if err != nil {
+		if !jsonpath.ErrKeyError.Is(err) {
+			return nil, err
+		}
 		jsonPathData = []interface{}{}
 	}
 	if _, ok := jsonPathData.([]interface{}); !ok {
