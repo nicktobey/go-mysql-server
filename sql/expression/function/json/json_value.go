@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/dolthub/jsonpath"
 	"github.com/dolthub/vitess/go/sqltypes"
 
 	"github.com/dolthub/go-mysql-server/sql"
@@ -114,10 +115,31 @@ func (j *JsonValue) Eval(ctx *sql.Context, row sql.Row) (interface{}, error) {
 		return nil, err
 	}
 
+	compiled, err := jsonpath.Compile(pathStr)
+	if err != nil {
+		return nil, err
+	}
+
 	var res interface{}
 	res, err = types.LookupJSONValue(ctx, searchable, pathStr)
 	if err != nil || res == nil {
 		return nil, err
+	}
+
+	if compiled.CanMatchMultiple() {
+		wrapper, ok := res.(sql.JSONWrapper)
+		if !ok {
+			return nil, fmt.Errorf("expected sql.JSONWrapper, found: %T", res)
+		}
+		raw, err := wrapper.ToInterface(ctx)
+		if err != nil {
+			return nil, err
+		}
+		matches, ok := raw.([]interface{})
+		if !ok || len(matches) != 1 {
+			return nil, nil
+		}
+		res = types.JSONDocument{Val: matches[0]}
 	}
 
 	if j.Typ != nil {

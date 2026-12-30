@@ -52,8 +52,16 @@ func RunJsonValueTests(t *testing.T, prepare prepareJsonValue) {
 			row:      sql.Row{prepare(t, `[{"a": 1, "b": 2}, {"a": 3, "b": 4}]`)},
 			path:     "$[*].a",
 			typ:      types.JSON,
-			expected: types.MustJSON(`[1, 3]`),
+			expected: nil,
 		},
+		{
+			row:      sql.Row{prepare(t, `[{"a": 1, "b": 2}]`)},
+			path:     "$[*].a",
+			typ:      types.JSON,
+			expected: types.MustJSON(`1`),
+		},
+		{row: sql.Row{prepare(t, `[1]`)}, path: "$[*]", expected: "1"},
+		{row: sql.Row{prepare(t, `[1, 2]`)}, path: "$[*]", expected: nil},
 		{row: sql.Row{1}, path: `$.f`, err: sql.ErrInvalidJSONArgument.New(1, "json_value")},
 		{row: sql.Row{`}`}, path: `$.f`, err: sql.ErrInvalidJSONText.New(1, "json_value", "}")},
 	}
@@ -84,7 +92,9 @@ func RunJsonValueTests(t *testing.T, prepare prepareJsonValue) {
 			result, err := f.Eval(sql.NewEmptyContext(), tt.row)
 			if tt.err == nil {
 				require.NoError(err)
-				if tt.typ == types.JSON {
+				if tt.expected == nil {
+					require.Nil(result)
+				} else if tt.typ == types.JSON {
 					cmp, err := types.JSON.Compare(context.Background(), tt.expected, result)
 					require.NoError(err)
 					require.Equal(0, cmp)
