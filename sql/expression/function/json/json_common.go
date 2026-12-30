@@ -23,7 +23,7 @@ import (
 )
 
 var ErrInvalidPath = fmt.Errorf("Invalid JSON path expression")
-var ErrPathWildcard = fmt.Errorf("Path expressions may not contain the * and ** tokens")
+var ErrPathWildcard = fmt.Errorf("In this situation, path expressions may not contain the * and ** tokens or an array range.")
 
 // getMutableJSONVal returns a MutableJSON from the given row and expression, to be updated with a types.JSONUpdater.
 // A MutableJSON implementation other than types.JSONDocument is cloned, since its own methods may write into it.

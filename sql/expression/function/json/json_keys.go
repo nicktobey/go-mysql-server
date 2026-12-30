@@ -18,6 +18,8 @@ import (
 	"fmt"
 	"sort"
 
+	"github.com/dolthub/jsonpath"
+
 	"github.com/dolthub/go-mysql-server/sql"
 	"github.com/dolthub/go-mysql-server/sql/expression"
 	"github.com/dolthub/go-mysql-server/sql/types"
@@ -102,17 +104,24 @@ func (j *JSONKeys) Eval(ctx *sql.Context, row sql.Row) (interface{}, error) {
 		return nil, nil
 	}
 
-	js, err := types.LookupJSONValue(ctx, doc, *path)
+	compiled, err := jsonpath.Compile(*path)
+	if err != nil {
+		return nil, err
+	}
+	if compiled.CanMatchMultiple() {
+		return nil, ErrPathWildcard
+	}
+
+	raw, err := doc.ToInterface(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	if js == nil {
-		return nil, nil
-	}
-
-	val, err := js.ToInterface(ctx)
+	val, err := compiled.LookupNoAutoWrap(raw)
 	if err != nil {
+		if jsonpath.ErrKeyError.Is(err) {
+			return nil, nil
+		}
 		return nil, err
 	}
 
