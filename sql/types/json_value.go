@@ -28,6 +28,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf16"
+	"unicode/utf8"
 	"unsafe"
 
 	"github.com/cockroachdb/apd/v3"
@@ -1078,9 +1080,10 @@ func parseNameAfterDot(path string, cursor *int) (name string, remainingPath str
 		if right < 0 {
 			return "", "", &parseErr{msg: "Invalid JSON path expression. '\"' expected", character: *cursor}
 		}
-		name = path[1 : right+1]
-		// if the name in the path contains escaped double quotes, unescape them.
-		name = strings.Replace(name, `\"`, `"`, -1)
+		name, err = decodeQuotedJSONPathMember(path[1:right+1], *cursor+1)
+		if err != nil {
+			return "", "", err
+		}
 		remainingPath = path[right+2:]
 		*cursor = *cursor + right + 2
 	} else {
@@ -1094,6 +1097,140 @@ func parseNameAfterDot(path string, cursor *int) (name string, remainingPath str
 	}
 
 	return
+}
+
+// decodeQuotedJSONPathMember validates UTF-8 and decodes RFC 8259 JSON string
+// escape sequences in the body of a quoted JSON path member name, matching
+// MySQL's path parser and jsonpath.Compile.
+func decodeQuotedJSONPathMember(raw string, baseCursor int) (string, *parseErr) {
+	var sb strings.Builder
+	sb.Grow(len(raw))
+
+	for i := 0; i < len(raw); {
+		b := raw[i]
+		if b < 0x20 {
+			return "", &parseErr{
+				msg:       "Invalid JSON path expression. Unescaped control character in quoted member name",
+				character: baseCursor + i,
+			}
+		}
+		if b == '\\' {
+			i++
+			if i >= len(raw) {
+				return "", &parseErr{
+					msg:       "Invalid JSON path expression. Unterminated escape sequence",
+					character: baseCursor + i,
+				}
+			}
+			switch raw[i] {
+			case '"', '\\', '/':
+				sb.WriteByte(raw[i])
+				i++
+			case 'b':
+				sb.WriteByte('\b')
+				i++
+			case 'f':
+				sb.WriteByte('\f')
+				i++
+			case 'n':
+				sb.WriteByte('\n')
+				i++
+			case 'r':
+				sb.WriteByte('\r')
+				i++
+			case 't':
+				sb.WriteByte('\t')
+				i++
+			case 'u':
+				i++
+				r1, err := parseJSONPathHex4(raw, i, baseCursor)
+				if err != nil {
+					return "", err
+				}
+				i += 4
+				if utf16.IsSurrogate(r1) {
+					if r1 < 0xD800 || r1 > 0xDBFF {
+						return "", &parseErr{
+							msg:       "Invalid JSON path expression. Invalid unicode surrogate",
+							character: baseCursor + i,
+						}
+					}
+					if i+2 > len(raw) || raw[i] != '\\' || raw[i+1] != 'u' {
+						return "", &parseErr{
+							msg:       "Invalid JSON path expression. Missing low surrogate",
+							character: baseCursor + i,
+						}
+					}
+					i += 2
+					r2, err := parseJSONPathHex4(raw, i, baseCursor)
+					if err != nil {
+						return "", err
+					}
+					i += 4
+					if r2 < 0xDC00 || r2 > 0xDFFF {
+						return "", &parseErr{
+							msg:       "Invalid JSON path expression. Invalid low surrogate",
+							character: baseCursor + i,
+						}
+					}
+					sb.WriteRune(utf16.DecodeRune(r1, r2))
+				} else {
+					sb.WriteRune(r1)
+				}
+			default:
+				return "", &parseErr{
+					msg:       fmt.Sprintf("Invalid JSON path expression. Invalid escape sequence '\\%c'", raw[i]),
+					character: baseCursor + i,
+				}
+			}
+			continue
+		}
+		if b < 0x80 {
+			sb.WriteByte(b)
+			i++
+		} else {
+			r, size := utf8.DecodeRuneInString(raw[i:])
+			if r == utf8.RuneError && size == 1 {
+				return "", &parseErr{
+					msg:       "Invalid JSON path expression. Invalid UTF-8 in quoted member name",
+					character: baseCursor + i,
+				}
+			}
+			sb.WriteRune(r)
+			i += size
+		}
+	}
+
+	return sb.String(), nil
+}
+
+func parseJSONPathHex4(raw string, offset, baseCursor int) (rune, *parseErr) {
+	if offset+4 > len(raw) {
+		return 0, &parseErr{
+			msg:       "Invalid JSON path expression. Incomplete unicode escape",
+			character: baseCursor + offset,
+		}
+	}
+	var val rune
+	for i := 0; i < 4; i++ {
+		c := raw[offset+i]
+		var d rune
+		switch {
+		case '0' <= c && c <= '9':
+			d = rune(c - '0')
+		case 'a' <= c && c <= 'f':
+			d = rune(c-'a') + 10
+		case 'A' <= c && c <= 'F':
+			d = rune(c-'A') + 10
+		default:
+			return 0, &parseErr{
+				msg:       fmt.Sprintf("Invalid JSON path expression. Invalid hex digit '%c'", c),
+				character: baseCursor + offset + i,
+			}
+		}
+		val = (val << 4) | d
+	}
+	return val, nil
 }
 
 // updateArray will update an array element appropriately when the path element is an array. This includes parsing
