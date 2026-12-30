@@ -19,7 +19,6 @@ import (
 	"strings"
 
 	"github.com/dolthub/jsonpath"
-	"gopkg.in/src-d/go-errors.v1"
 
 	"github.com/dolthub/go-mysql-server/sql"
 	"github.com/dolthub/go-mysql-server/sql/expression"
@@ -276,6 +275,15 @@ func (j *JSONSearch) Eval(ctx *sql.Context, row sql.Row) (interface{}, error) {
 		}
 	}
 
+	compiledPaths := make([]*jsonpath.Compiled, len(paths))
+	for i, path := range paths {
+		c, err := jsonpath.Compile(path)
+		if err != nil {
+			return nil, err
+		}
+		compiledPaths[i] = c
+	}
+
 	val, err := doc.ToInterface(ctx)
 	if err != nil {
 		return nil, err
@@ -283,23 +291,29 @@ func (j *JSONSearch) Eval(ctx *sql.Context, row sql.Row) (interface{}, error) {
 
 	seen := make(map[string]struct{})
 	var results []string
-	for _, path := range paths {
-		js, err := jsonpath.JsonPathLookup(val, path)
-		if err != nil && !errors.Is(err, jsonpath.ErrKeyError) {
+	for _, compiled := range compiledPaths {
+		matches, err := compiled.LookupWithPaths(val)
+		if err != nil {
+			if jsonpath.ErrKeyError.Is(err) {
+				continue
+			}
 			return nil, err
 		}
 
-		// Special Case: drop $[*] from path
-		if path == "$[*]" {
-			path = "$"
-		}
-
-		res, _ := jsonSearch(js, &lm, path, isOne)
-		for _, r := range res {
-			if _, ok := seen[r]; !ok {
-				seen[r] = struct{}{}
-				results = append(results, r)
+		for _, m := range matches {
+			res, stop := jsonSearch(m.Value, &lm, m.Path, isOne)
+			for _, r := range res {
+				if _, ok := seen[r]; !ok {
+					seen[r] = struct{}{}
+					results = append(results, r)
+				}
 			}
+			if stop && len(results) > 0 {
+				break
+			}
+		}
+		if isOne && len(results) > 0 {
+			break
 		}
 	}
 
@@ -309,13 +323,10 @@ func (j *JSONSearch) Eval(ctx *sql.Context, row sql.Row) (interface{}, error) {
 	}
 
 	// Need to format single results as JSON strings, and multiple results as JSON arrays of strings
-	var finalResults interface{}
 	if len(results) == 1 {
-		finalResults = fmt.Sprintf(`"%s"`, results[0])
-	} else {
-		finalResults = results
+		return types.JSONDocument{Val: results[0]}, nil
 	}
-	finalResults, _, err = types.JSON.Convert(ctx, finalResults)
+	finalResults, _, err := types.JSON.Convert(ctx, results)
 	if err != nil {
 		return nil, err
 	}
